@@ -1,333 +1,266 @@
 const state = {
+  patch: "live",
+  includeExperimental: false,
   selectedIds: new Set(),
-  searchTerm: "",
-  sortMode: "alphabetical"
+  supportStage: 3865
 };
 
-const els = {
-  dataPatch: document.getElementById("dataPatch"),
-  targetValue: document.getElementById("targetValue"),
-  searchInput: document.getElementById("searchInput"),
-  sortSelect: document.getElementById("sortSelect"),
-  itemList: document.getElementById("itemList"),
-  itemCount: document.getElementById("itemCount"),
-  selectedItems: document.getElementById("selectedItems"),
-  selectedCount: document.getElementById("selectedCount"),
-  totalGold: document.getElementById("totalGold"),
-  specialCostNote: document.getElementById("specialCostNote"),
-  activeStats: document.getElementById("activeStats"),
-  activeCount: document.getElementById("activeCount"),
-  progressText: document.getElementById("progressText"),
-  progressHelp: document.getElementById("progressHelp"),
-  progressBar: document.getElementById("progressBar"),
-  clearAll: document.getElementById("clearAll")
-};
+const els = Object.fromEntries([
+  "dataPatch", "targetValue", "patchSelect", "experimentalField", "experimentalInput",
+  "searchInput", "sortSelect", "itemList", "itemCount", "selectedItems",
+  "selectedCount", "totalGold", "activeStats", "activeCount", "progressText",
+  "progressHelp", "progressBar", "clearAll"
+].map((id) => [id, document.getElementById(id)]));
 
-const statOrder = Object.keys(STAT_TYPES);
+const SUPPORT_ID = "support";
+const gold = new Intl.NumberFormat();
+const collator = new Intl.Collator();
+let catalog;
+let supportStages;
 
-els.dataPatch.textContent = DATA_PATCH;
 els.targetValue.textContent = TARGET_UNIQUE_STATS;
 
-function getItemKey(item) {
-  return item.id ?? item.slug;
-}
-
-function getSelectedItems() {
-  return ITEMS.filter((item) => state.selectedIds.has(getItemKey(item)));
-}
-
-function getActiveStatTypes(selectedItems = getSelectedItems()) {
-  const activeStatTypes = new Set();
-  for (const item of selectedItems) {
-    for (const stat of item.stats) {
-      activeStatTypes.add(stat.type);
+function loadPatch() {
+  const isPbe = state.patch === "pbe";
+  catalog = new Map(LIVE_ITEMS.map((item) => [item.id, item]));
+  if (isPbe) {
+    for (const id of PBE_REMOVED_IDS) catalog.delete(id);
+    for (const item of PBE_ITEMS) {
+      if (!item.experimental || state.includeExperimental) catalog.set(item.id, item);
     }
   }
-  return activeStatTypes;
+
+  supportStages = new Map([
+    [3865, { name: "World Atlas", stats: SUPPORT_QUEST.worldAtlas }],
+    [3866, { name: "Runic Compass", stats: SUPPORT_QUEST.runicCompass }],
+    [3867, {
+      name: "Bounty of Worlds",
+      stats: isPbe ? SUPPORT_QUEST.pbeBountyOfWorlds : SUPPORT_QUEST.bountyOfWorlds
+    }],
+    ...SUPPORT_QUEST.finalNames.map(([id, name]) => [id, { name, stats: SUPPORT_QUEST.finalStats }])
+  ]);
+  setSupportItem();
+
+  state.selectedIds = new Set([...state.selectedIds].filter((id) => catalog.has(id)));
+  els.experimentalField.hidden = !isPbe;
+  els.dataPatch.textContent = isPbe
+    ? "Patch 27.1 PBE preview · December 2026 snapshot. Stats may change before release."
+    : "Patch 26.24 · Live Summoner’s Rift";
 }
 
-function getNewStatsForItem(item, activeStatTypes) {
-  return item.stats.filter((stat) => !activeStatTypes.has(stat.type));
+function setSupportItem() {
+  catalog.set(SUPPORT_ID, {
+    ...supportStages.get(state.supportStage),
+    id: SUPPORT_ID,
+    cost: SUPPORT_QUEST.cost,
+    groups: state.supportStage === 3877 ? ["starter", "spellblade"] : ["starter"]
+  });
 }
 
-function getTotalGold(selectedItems) {
-  return selectedItems.reduce((sum, item) => sum + (typeof item.cost === "number" ? item.cost : 0), 0);
+function getBuild() {
+  const items = [...state.selectedIds].map((id) => catalog.get(id));
+  const stats = new Set(items.flatMap((item) => Object.keys(item.stats)));
+  const total = items.reduce((sum, item) => sum + item.cost, 0);
+  return { items, stats, total };
 }
 
-function formatCost(item) {
-  if (typeof item.cost === "number") {
-    return `${item.cost.toLocaleString()}g`;
-  }
-  return item.buyDisplay || "Special cost";
+function getConflicts(item, selectedItems) {
+  return selectedItems.filter((selected) => selected.id !== item.id &&
+    item.groups?.some((group) => selected.groups?.includes(group)));
 }
 
-function matchesSearch(item, searchTerm) {
-  if (!searchTerm) {
-    return true;
-  }
-
-  const haystacks = [item.name, item.buyDisplay ?? ""];
-  for (const stat of item.stats) {
-    haystacks.push(stat.label, stat.sourceKey, String(stat.value));
-  }
-
-  return haystacks.some((value) => value.toLowerCase().includes(searchTerm));
+function formatCost(cost) {
+  return gold.format(cost) + "g";
 }
 
-function costSortValue(item, ascending = true) {
-  if (typeof item.cost === "number") {
-    return item.cost;
-  }
-  return ascending ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+function normalizeSearch(value) {
+  return value.toLowerCase().replace(/['’]/g, "");
 }
 
-function getVisibleItems() {
-  const activeStatTypes = getActiveStatTypes();
-  const searchTerm = state.searchTerm.trim().toLowerCase();
+function matchesSearch(item, query) {
+  const stats = Object.entries(item.stats).flatMap(([key, value]) => [STAT_TYPES[key], key, value]);
+  const names = item.id === SUPPORT_ID
+    ? ["Support quest", ...[...supportStages.values()].map(({ name }) => name)]
+    : [item.name];
+  const text = normalizeSearch([...names, formatCost(item.cost), ...stats].join(" "));
+  return query.every((term) => text.includes(term));
+}
 
-  const visibleItems = ITEMS.filter((item) => matchesSearch(item, searchTerm));
-  const decorated = visibleItems.map((item) => ({
-    item,
-    newCount: getNewStatsForItem(item, activeStatTypes).length,
-    selected: state.selectedIds.has(getItemKey(item))
-  }));
+function getVisibleItems(build) {
+  const query = normalizeSearch(els.searchInput.value.trim()).split(/\s+/).filter(Boolean);
+  const items = [...catalog.values()]
+    .filter((item) => matchesSearch(item, query))
+    .map((item) => ({
+      item,
+      selected: state.selectedIds.has(item.id),
+      newCount: Object.keys(item.stats).filter((key) => !build.stats.has(key)).length,
+      conflicts: getConflicts(item, build.items)
+    }));
 
-  decorated.sort((left, right) => {
-    switch (state.sortMode) {
-      case "most-new-stats":
-        return right.newCount - left.newCount || left.item.name.localeCompare(right.item.name);
-      case "lowest-cost":
-        return costSortValue(left.item, true) - costSortValue(right.item, true) || left.item.name.localeCompare(right.item.name);
-      case "highest-cost":
-        return costSortValue(right.item, false) - costSortValue(left.item, false) || left.item.name.localeCompare(right.item.name);
-      default:
-        return left.item.name.localeCompare(right.item.name);
+  const sortMode = els.sortSelect.value;
+  items.sort((left, right) => {
+    const compareName = () => collator.compare(left.item.name, right.item.name);
+    switch (sortMode) {
+      case "most-new-stats": return right.newCount - left.newCount || compareName();
+      case "lowest-cost": return left.item.cost - right.item.cost || compareName();
+      case "highest-cost": return right.item.cost - left.item.cost || compareName();
+      default: return compareName();
     }
   });
-
-  return decorated;
+  return items;
 }
 
-function renderItems() {
-  const decoratedItems = getVisibleItems();
-  const activeStatTypes = getActiveStatTypes();
+function node(tag, className, text) {
+  const element = document.createElement(tag);
+  element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
 
-  els.itemCount.textContent = `${decoratedItems.length} item${decoratedItems.length === 1 ? "" : "s"}`;
-  els.itemList.innerHTML = "";
-
-  if (!decoratedItems.length) {
-    const emptyState = document.createElement("p");
-    emptyState.className = "empty-state";
-    emptyState.textContent = "No items match your search.";
-    els.itemList.append(emptyState);
-    return;
+function renderSupportPicker() {
+  const label = node("label", "field support-stage");
+  const select = node("select", "");
+  select.dataset.focus = "support-stage";
+  const upgrades = node("optgroup", "");
+  upgrades.label = "Final upgrades · same stats";
+  for (const [id, stage] of supportStages) {
+    const option = node("option", "", stage.name);
+    option.value = id;
+    (id === 3865 || id === 3866 || id === 3867 ? select : upgrades).append(option);
   }
-
-  const fragment = document.createDocumentFragment();
-
-  for (const { item, newCount, selected } of decoratedItems) {
-    const newStats = getNewStatsForItem(item, activeStatTypes);
-    const card = document.createElement("article");
-    card.className = ["item-card", selected ? "selected" : "", newStats.length ? "new-stats" : "muted-item"].filter(Boolean).join(" ");
-    card.tabIndex = 0;
-    card.setAttribute("role", "button");
-    card.setAttribute("aria-pressed", String(selected));
-
-    card.addEventListener("click", () => toggleItem(item));
-    card.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        toggleItem(item);
+  select.append(upgrades);
+  select.value = state.supportStage;
+  select.addEventListener("change", () => {
+    state.supportStage = Number(select.value);
+    setSupportItem();
+    if (state.selectedIds.has(SUPPORT_ID)) {
+      for (const conflict of getConflicts(catalog.get(SUPPORT_ID), getBuild().items)) {
+        state.selectedIds.delete(conflict.id);
       }
-    });
-
-    const topRow = document.createElement("div");
-    topRow.className = "item-card-header";
-
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "item-title-wrap";
-
-    const titleRow = document.createElement("div");
-    titleRow.className = "item-title-row";
-
-    const checkboxWrap = document.createElement("label");
-    checkboxWrap.className = "card-check";
-
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.checked = selected;
-    input.addEventListener("click", (event) => event.stopPropagation());
-    input.addEventListener("change", () => toggleItem(item));
-
-    checkboxWrap.append(input, document.createTextNode("Select"));
-
-    const title = document.createElement("h3");
-    title.className = "item-title";
-    title.textContent = item.name;
-
-    const cost = document.createElement("span");
-    cost.className = "cost-pill";
-    cost.textContent = formatCost(item);
-
-    titleRow.append(title, cost);
-
-    const meta = document.createElement("div");
-    meta.className = "item-meta";
-
-    const statePill = document.createElement("span");
-    statePill.className = `status-pill${typeof item.cost !== "number" ? " special" : ""}`;
-    statePill.textContent = selected ? "Selected" : `${newCount} new stat${newCount === 1 ? "" : "s"}`;
-    meta.append(statePill);
-
-    if (typeof item.cost !== "number") {
-      const special = document.createElement("span");
-      special.className = "status-pill special";
-      special.textContent = "Special cost";
-      meta.append(special);
     }
-
-    titleWrap.append(titleRow, meta);
-    topRow.append(titleWrap, checkboxWrap);
-
-    const statList = document.createElement("div");
-    statList.className = "item-stats";
-
-    for (const stat of item.stats) {
-      const chip = document.createElement("span");
-      chip.className = "stat-chip";
-
-      const label = document.createElement("strong");
-      label.textContent = stat.label;
-
-      const source = document.createElement("span");
-      source.className = "source";
-      source.textContent = stat.sourceKey;
-
-      chip.append(label, source);
-
-      if (stat.value !== undefined) {
-        const value = document.createElement("span");
-        value.className = "value";
-        value.textContent = typeof stat.value === "number" ? String(stat.value) : stat.value;
-        chip.append(value);
-      }
-
-      statList.append(chip);
-    }
-
-    card.append(topRow, statList);
-    fragment.append(card);
-  }
-
-  els.itemList.append(fragment);
+    renderAll();
+  });
+  label.append(node("span", "", "Quest stage"), select);
+  return label;
 }
 
-function renderSelectedItems() {
-  const selectedItems = getSelectedItems();
-  els.selectedCount.textContent = `${selectedItems.length} selected`;
-  els.selectedItems.innerHTML = "";
-
-  if (!selectedItems.length) {
-    const emptyState = document.createElement("p");
-    emptyState.className = "empty-state";
-    emptyState.textContent = "No items selected yet.";
-    els.selectedItems.append(emptyState);
-    return;
+function renderItem({ item, selected, newCount, conflicts }) {
+  const card = node("article", ["item-card", selected ? "selected" : (newCount ? "new-stats" : "muted-item")].join(" "));
+  const header = node("div", "item-card-header");
+  const title = node("div", "item-title-wrap");
+  const titleRow = node("div", "item-title-row");
+  titleRow.append(
+    node("h3", "item-title", item.id === SUPPORT_ID ? "Support quest" : item.name),
+    node("span", "cost-pill", formatCost(item.cost))
+  );
+  title.append(titleRow);
+  const meta = node("div", "item-meta");
+  const status = selected ? "Selected" : newCount + " new stat" + (newCount === 1 ? "" : "s");
+  meta.append(node("span", "status-pill", status));
+  if (conflicts.length) {
+    meta.append(node("span", "status-pill special", "Replaces " + conflicts.map(({ name }) => name).join(", ")));
   }
+  if (item.note) meta.append(node("span", "status-pill special", item.note));
+  title.append(meta);
 
-  const fragment = document.createDocumentFragment();
+  const button = node("button", "item-action", selected ? "Remove" : "Add");
+  button.type = "button";
+  button.dataset.focus = "item-" + item.id;
+  button.setAttribute("aria-label", button.textContent + " " + item.name);
+  button.addEventListener("click", () => toggleItem(item, conflicts));
+  card.addEventListener("click", (event) => {
+    if (!event.target.closest("button, label, select")) toggleItem(item, conflicts);
+  });
+  header.append(title, button);
+  card.append(header);
+  if (item.id === SUPPORT_ID) card.append(renderSupportPicker());
 
-  for (const item of selectedItems) {
-    const row = document.createElement("div");
-    row.className = "selected-item";
-
-    const name = document.createElement("span");
-    name.className = "selected-name";
-    name.textContent = item.name;
-
-    const cost = document.createElement("span");
-    cost.className = "selected-cost";
-    cost.textContent = formatCost(item);
-
-    row.append(name, cost);
-    fragment.append(row);
+  const statList = node("div", "item-stats");
+  for (const [key, value] of Object.entries(item.stats)) {
+    const chip = node("span", "stat-chip");
+    chip.append(node("strong", "", STAT_TYPES[key]), node("span", "value", value));
+    statList.append(chip);
   }
-
-  els.selectedItems.append(fragment);
+  card.append(statList);
+  return card;
 }
 
-function renderActiveStats() {
-  const activeStatTypes = [...getActiveStatTypes()].sort((left, right) => statOrder.indexOf(left) - statOrder.indexOf(right));
-  els.activeCount.textContent = `${activeStatTypes.length} active`;
-  els.activeStats.innerHTML = "";
-
-  if (!activeStatTypes.length) {
-    const emptyState = document.createElement("p");
-    emptyState.className = "empty-state";
-    emptyState.textContent = "Select items to activate unique stats.";
-    els.activeStats.append(emptyState);
-    return;
-  }
-
-  const fragment = document.createDocumentFragment();
-
-  for (const type of activeStatTypes) {
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.textContent = STAT_TYPES[type] || type;
-    fragment.append(chip);
-  }
-
-  els.activeStats.append(fragment);
+function renderItems(build) {
+  const visible = getVisibleItems(build);
+  els.itemCount.textContent = visible.length + (visible.length === 1 ? " item" : " items");
+  els.itemList.replaceChildren(...(visible.length
+    ? visible.map(renderItem)
+    : [node("p", "empty-state", "No items match your search.")]));
 }
 
-function renderProgress() {
-  const activeCount = getActiveStatTypes().size;
-  const progress = Math.min(100, (activeCount / TARGET_UNIQUE_STATS) * 100);
-
-  els.progressText.textContent = `${activeCount} / ${TARGET_UNIQUE_STATS}`;
-  els.progressBar.style.width = `${progress}%`;
-  els.progressHelp.textContent = progress >= 100 ? "Target reached." : `${Math.max(0, TARGET_UNIQUE_STATS - activeCount)} more unique stat type${TARGET_UNIQUE_STATS - activeCount === 1 ? "" : "s"} needed.`;
+function renderSelectedItems(items) {
+  els.selectedCount.textContent = items.length + " selected";
+  els.selectedItems.replaceChildren(...(items.length ? items.map((item) => {
+    const row = node("div", "selected-item");
+    const remove = node("button", "remove-item", "Remove");
+    remove.type = "button";
+    remove.dataset.focus = "remove-" + item.id;
+    remove.setAttribute("aria-label", "Remove " + item.name);
+    remove.addEventListener("click", () => toggleItem(item, []));
+    row.append(node("span", "selected-name", item.name), node("span", "selected-cost", formatCost(item.cost)), remove);
+    return row;
+  }) : [node("p", "empty-state", "No items selected yet.")]));
 }
 
-function renderSummary() {
-  const selectedItems = getSelectedItems();
-  const totalGold = getTotalGold(selectedItems);
-  const hasSpecialCostItems = selectedItems.some((item) => typeof item.cost !== "number");
-
-  els.totalGold.textContent = `${totalGold.toLocaleString()}g`;
-  els.specialCostNote.textContent = hasSpecialCostItems ? "Special-cost items are not included in the total." : "";
+function renderProgress(stats) {
+  const count = stats.size;
+  els.activeCount.textContent = count + " active";
+  els.activeStats.replaceChildren(...(count
+    ? Object.entries(STAT_TYPES).filter(([key]) => stats.has(key)).map(([, label]) => node("span", "chip", label))
+    : [node("p", "empty-state", "Select items to activate unique stats.")]));
+  const adaptive = count >= TARGET_UNIQUE_STATS ? 20 : count >= 5 ? 8 : 0;
+  els.progressText.textContent = count + " / " + TARGET_UNIQUE_STATS;
+  els.progressBar.style.width = Math.min(100, count / TARGET_UNIQUE_STATS * 100) + "%";
+  els.progressHelp.textContent = count + " ability haste · " + adaptive + " adaptive force";
 }
 
 function renderAll() {
-  renderItems();
-  renderSelectedItems();
-  renderActiveStats();
-  renderProgress();
-  renderSummary();
+  const previousFocus = document.activeElement?.dataset?.focus;
+  const build = getBuild();
+  renderItems(build);
+  renderSelectedItems(build.items);
+  renderProgress(build.stats);
+  els.totalGold.textContent = formatCost(build.total);
+  if (previousFocus) {
+    const fallback = previousFocus.replace(/^remove-/, "item-");
+    const target = document.querySelector('[data-focus="' + previousFocus + '"]') ??
+      document.querySelector('[data-focus="' + fallback + '"]') ?? els.searchInput;
+    target.focus({ preventScroll: true });
+  }
 }
 
-function toggleItem(item) {
-  const itemKey = getItemKey(item);
-  if (state.selectedIds.has(itemKey)) {
-    state.selectedIds.delete(itemKey);
+function toggleItem(item, conflicts) {
+  if (state.selectedIds.has(item.id)) {
+    state.selectedIds.delete(item.id);
   } else {
-    state.selectedIds.add(itemKey);
+    for (const conflict of conflicts) state.selectedIds.delete(conflict.id);
+    state.selectedIds.add(item.id);
   }
   renderAll();
 }
 
-function handleSearchAndSort() {
-  state.searchTerm = els.searchInput.value;
-  state.sortMode = els.sortSelect.value;
+function changePatch() {
+  state.patch = els.patchSelect.value;
+  state.includeExperimental = els.experimentalInput.checked;
+  loadPatch();
   renderAll();
 }
 
-els.searchInput.addEventListener("input", handleSearchAndSort);
-els.sortSelect.addEventListener("change", handleSearchAndSort);
+els.patchSelect.addEventListener("change", changePatch);
+els.experimentalInput.addEventListener("change", changePatch);
+els.searchInput.addEventListener("input", () => renderItems(getBuild()));
+els.sortSelect.addEventListener("change", () => renderItems(getBuild()));
 els.clearAll.addEventListener("click", () => {
   state.selectedIds.clear();
+  state.supportStage = 3865;
+  setSupportItem();
   renderAll();
 });
 
+loadPatch();
 renderAll();
