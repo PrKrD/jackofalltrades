@@ -13,7 +13,7 @@
         <p class="eyebrow">League of Legends item planner</p>
         <h1>Jack of All Trades Calculator</h1>
         <p class="hero-copy">Select items to track unique stat types, see what each item adds, and measure progress toward the Jack of All Trades target.</p>
-        <p class="data-note">Item data is manually generated from <span id="dataPatch" class="mono"></span>.</p>
+        <p class="data-note"><span id="dataPatch"></span></p>
       </div>
       <div class="target-pill card-inner">
         <span class="target-label">Target unique stats</span>
@@ -25,8 +25,19 @@
       <section class="left-column">
         <div class="controls card">
           <label class="field">
+            <span>Patch</span>
+            <select id="patchSelect">
+              <option value="live">26.24 · Live</option>
+              <option value="pbe">27.1 · PBE preview</option>
+            </select>
+          </label>
+          <label id="experimentalField" class="card-check" hidden>
+            <input id="experimentalInput" type="checkbox">
+            Include PBE items with unconfirmed shop availability
+          </label>
+          <label class="field">
             <span>Search</span>
-            <input id="searchInput" type="search" placeholder="Search by item name, stat label, or source key">
+            <input id="searchInput" type="search" placeholder="Search by item name or stat">
           </label>
 
           <label class="field">
@@ -53,7 +64,7 @@
         <section class="card progress-card">
           <div class="section-header">
             <h2>Progress</h2>
-            <span id="progressText" class="progress-text"></span>
+            <span id="progressText" class="progress-text" aria-live="polite"></span>
           </div>
           <div class="progress-track" aria-hidden="true">
             <div id="progressBar" class="progress-fill"></div>
@@ -74,7 +85,7 @@
             <h2>Total Gold</h2>
             <strong id="totalGold">0g</strong>
           </div>
-          <p id="specialCostNote" class="muted"></p>
+          <p class="muted">Total purchase cost for the selected items.</p>
         </section>
 
         <section class="card">

@@ -176,3 +176,17 @@ input:focus, select:focus, button:focus-visible, .item-card:focus-within {
   .right-column { grid-template-columns: 1fr; }
   .selected-item, .item-card-header { flex-direction: column; }
 }
+
+[hidden] { display: none !important; }
+.item-action { flex: 0 0 auto; }
+.item-action, .remove-item {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(165, 185, 255, 0.1);
+  color: inherit;
+  cursor: pointer;
+}
+.support-stage { max-width: 24rem; }
+.selected-name { flex: 1; }
+.remove-item { flex: 0 0 auto; }
